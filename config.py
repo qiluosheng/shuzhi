@@ -14,3 +14,10 @@ SCREENSHOT_DELAY = 0.5  # 截图延迟（秒）
 # 调试配置
 DEBUG_MODE = True  # 是否显示调试信息
 SAVE_DEBUG_IMAGES = True  # 是否保存调试图片
+
+# WiFi调试配置
+DEVICE_IP = '192.168.50.213'  # 修改为你的设备IP
+DEVICE_PORT = 33911          # ADB端口
+
+# 其他配置
+TAP_DELAY = 0.1
