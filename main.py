@@ -1,7 +1,9 @@
 import sys
 import os
 import json
+import time
 from pathlib import Path
+import numpy as np
 
 from adb_controller import ADBController
 from image_processor import NonogramImageProcessor
@@ -9,10 +11,9 @@ from solver import NonogramSolver
 import config
 
 class NonogramBot:
-    """数织游戏自动求解机器人 - 主逻辑控制类"""
+    """数织游戏自动求解机器人 - 增强版"""
     
     def __init__(self):
-        # 1. 初始化 ADB 控制器（会自动处理线连或无线连接）
         try:
             self.adb = ADBController()
         except Exception as e:
@@ -21,104 +22,121 @@ class NonogramBot:
             
         self.processor = NonogramImageProcessor()
         self.temp_hint_file = "temp_hints.json"
+        self.raw_screenshot_path = "debug_screenshot.png"
 
     def _load_manual_hints(self):
         """尝试加载人工修正后的提示数据"""
         if os.path.exists(self.temp_hint_file):
             with open(self.temp_hint_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                return data.get("row_hints"), data.get("col_hints")
+                # 额外检查：如果加载的数据全是0，则视为无效，强制重新触发流程
+                rows = data.get("row_hints", [])
+                cols = data.get("col_hints", [])
+                if self._is_all_zeros(rows) and self._is_all_zeros(cols):
+                    return None, None
+                return rows, cols
         return None, None
 
+    def _is_all_zeros(self, hints: list) -> bool:
+        """检查提示列表是否全部为 [0] 或空"""
+        if not hints: return True
+        return all(h == [0] or not h for h in hints)
+
     def _save_for_manual_fix(self, row_hints, col_hints):
-        """保存识别结果供人工修正"""
+        """保存识别结果供人工修正，排除全零结果"""
+        # 核心逻辑：如果识别出的行和列全是0，说明 ROI 切割或 OCR 彻底失败
+        if self._is_all_zeros(row_hints) and self._is_all_zeros(col_hints):
+            print("\n⚠️ 警报：识图结果全部为0，请检查 image_processor 的网格检测逻辑！")
+            print(f"请对照 {self.raw_screenshot_path} 检查游戏是否已经加载完成。")
+            return
+
         data = {
             "row_hints": row_hints,
             "col_hints": col_hints,
-            "description": "请对照游戏截图修正数字，确保行总和等于列总和后保存重新运行"
+            "description": "请对照 debug_screenshot.jpg 修正数字，确保行总和等于列总和"
         }
         with open(self.temp_hint_file, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=4, ensure_ascii=False)
-        print(f"\n[!] 提示：数据校验未通过，识别结果已导出至: {self.temp_hint_file}")
-        print("请手动修正该文件后，再次运行本程序。")
+        print(f"\n[!] 识别完成，已导出待修正数据至: {self.temp_hint_file}")
+        print(f"请参考原始截图: {self.raw_screenshot_path}")
 
     def run(self):
-        """运行主循环"""
         try:
             print("=" * 50)
-            print("🚀 数织自动助手启动")
+            print("🚀 数织自动助手 (离线人工辅助版) 运行中")
             print("=" * 50)
 
-            # 1. 获取最新截图
-            print("\n[1/4] 正在获取游戏画面...")
+            # 1. 获取并保存原始截图
+            print("\n[1/4] 获取最新游戏画面...")
             screenshot = self.adb.get_screenshot()
             if screenshot is None:
-                raise RuntimeError("获取截图失败，请检查 ADB 连接或手机权限")
+                raise RuntimeError("获取截图失败")
+            
+            # 实时保存截图，方便对比
+            screenshot.save(self.raw_screenshot_path)
+            print(f"✓ 原始截图已保存至: {self.raw_screenshot_path}")
 
             # 2. 图像分析
-            print("\n[2/4] 分析游戏布局与数字...")
+            print("\n[2/4] 分析游戏布局...")
             image_data = self.processor.process_image(screenshot)
             
-            # 优先检查是否存在人工修正文件
+            # 加载本地修正数据
             fixed_rows, fixed_cols = self._load_manual_hints()
+            
             if fixed_rows:
-                print("✓ 发现本地修正数据，跳过识别结果")
+                print("✓ 使用本地 temp_hints.json 中的修正数据")
                 row_hints, col_hints = fixed_rows, fixed_cols
             else:
                 row_hints, col_hints = image_data['row_hints'], image_data['col_hints']
 
-            # 3. 求解谜题 (带逻辑校验)
-            print("\n[3/4] 正在计算数学解...")
+
+            print(row_hints)
+
+            # 3. 求解谜题
+            print("\n[3/4] 计算逻辑解...")
             try:
+                # 这一步会触发 Solver 内的 sum_rows == sum_cols 校验
                 solver = NonogramSolver(row_hints, col_hints)
                 solution = solver.solve()
                 
-                # 可视化结果（调试用）
                 solver.visualize_solution("current_solution.png")
-                print("✓ 求解成功！生成的解已保存至 current_solution.png")
+                print("✓ 求解成功！预览图: current_solution.png")
                 
-                # 求解成功，如果有临时文件则清理
+                # 成功后清理临时文件
                 if os.path.exists(self.temp_hint_file):
                     os.remove(self.temp_hint_file)
 
             except ValueError as ve:
-                # 捕获 Solver 抛出的“数据不匹配”错误
-                print(f"\n❌ 算法校验失败: {ve}")
-                if not fixed_rows: # 如果是第一次识别出错，保存文件供修正
+                print(f"\n❌ 数据逻辑不通过: {ve}")
+                # 只有在没有手动修正文件时，才保存识别出的初始 hints
+                if not fixed_rows:
                     self._save_for_manual_fix(row_hints, col_hints)
                 return
 
-            # 4. 执行模拟填充
-            print("\n[4/4] 正在将结果填入手机...")
+            # 4. 自动填充
+            print("\n[4/4] 自动填充中...")
             self._execute_filling(solution, image_data['cell_positions'])
 
             print("\n" + "=" * 50)
-            print("✨ 任务完成！")
+            print("✨ 当前关卡处理完毕！")
             print("=" * 50)
 
-        except KeyboardInterrupt:
-            print("\n👋 用户手动停止")
         except Exception as e:
-            print(f"\n❌ 运行异常: {e}")
+            print(f"\n❌ 发生异常: {e}")
             if config.DEBUG_MODE:
                 import traceback
                 traceback.print_exc()
 
     def _execute_filling(self, solution, cell_positions):
-        """将矩阵解转化为点击流"""
+        """执行 ADB 点击流程"""
         rows, cols = solution.shape
-        total_steps = np.sum(solution == 1)
-        current_step = 0
-
-        for r in range(rows):
-            for c in range(cols):
-                if solution[r][c] == 1:
-                    x, y = cell_positions[r][c]
-                    self.adb.tap(x, y)
-                    current_step += 1
-                    if current_step % 10 == 0:
-                        print(f"进度: {current_step}/{total_steps}")
-        print(f"✓ 已填充 {current_step} 个坐标点")
+        fill_coords = [(r, c) for r in range(rows) for c in range(cols) if solution[r][c] == 1]
+        
+        for i, (r, c) in enumerate(fill_coords):
+            x, y = cell_positions[r][c]
+            self.adb.tap(x, y)
+            if (i + 1) % 10 == 0:
+                print(f"进度: {i+1}/{len(fill_coords)}")
 
 def main():
     bot = NonogramBot()

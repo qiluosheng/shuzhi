@@ -8,6 +8,8 @@ from image_processor import NonogramImageProcessor
 from solver import NonogramSolver
 import config
 
+
+
 class HintManager:
     """管理提示数据的本地持久化与人工修正"""
     FILE_PATH = "temp_hints.json"
@@ -70,6 +72,8 @@ def run_offline_test():
             # 依然需要识别一次图片来获取格子坐标，但不使用其识别出的数字
             screenshot = adb.get_screenshot()
             image_data = processor.process_image(screenshot)
+        
+        print(row_hints)
 
         # 2. 尝试初始化求解器并检查逻辑
         print("[2/4] 验证数据逻辑...")
